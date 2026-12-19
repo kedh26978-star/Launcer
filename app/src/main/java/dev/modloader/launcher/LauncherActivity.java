@@ -1,6 +1,7 @@
 package dev.modloader.launcher;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -22,6 +23,9 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 public class LauncherActivity extends Activity {
@@ -118,19 +122,11 @@ public class LauncherActivity extends Activity {
         ActivityInfo mi = getPackageManager().getActivityInfo(
                 new ComponentName(MC_PACKAGE, MC_MAIN), PackageManager.GET_META_DATA);
         say("\n-- MainActivity asli --");
-        say("configChanges=0x" + Integer.toHexString(mi.configChanges)
-                + " orientasi=" + mi.screenOrientation
-                + " launchMode=" + mi.launchMode
-                + " flags=0x" + Integer.toHexString(mi.flags));
+        say("tema id=0x" + Integer.toHexString(mi.theme));
         try {
-            say("theme=" + game.getResources().getResourceName(mi.theme));
+            say("tema nama=" + game.getResources().getResourceName(mi.theme));
         } catch (Throwable t) {
-            say("theme=" + mi.theme);
-        }
-        if (mi.metaData != null) {
-            for (String k : mi.metaData.keySet()) {
-                say("meta " + k + " = " + mi.metaData.get(k));
-            }
+            say("tema nama: tidak terbaca");
         }
         btn.setEnabled(true);
         btn.setOnClickListener(v -> experiment());
@@ -139,10 +135,13 @@ public class LauncherActivity extends Activity {
     private void experiment() {
         btn.setEnabled(false);
         expLog.delete();
-        exp("== EKSPERIMEN 1b-2 ==");
+        exp("== EKSPERIMEN 1b-3 ==");
         try {
             Context game = openGame();
             ApplicationInfo ai = game.getApplicationInfo();
+            final int gameTheme = getPackageManager().getActivityInfo(
+                    new ComponentName(MC_PACKAGE, MC_MAIN), 0).theme;
+            exp("tema game = 0x" + Integer.toHexString(gameTheme));
 
             final Thread.UncaughtExceptionHandler old =
                     Thread.getDefaultUncaughtExceptionHandler();
@@ -152,6 +151,52 @@ public class LauncherActivity extends Activity {
             });
             exp("handler crash dipasang");
 
+            getApplication().registerActivityLifecycleCallbacks(
+                    new Application.ActivityLifecycleCallbacks() {
+                        @Override
+                        public void onActivityPreCreated(Activity a, Bundle b) {
+                            if (a.getClass().getName().equals(MC_MAIN)) {
+                                exp("PreCreated: pasang tema game");
+                                a.setTheme(gameTheme);
+                            }
+                        }
+
+                        @Override
+                        public void onActivityCreated(Activity a, Bundle b) {
+                            exp("Created: " + a.getClass().getName());
+                        }
+
+                        @Override
+                        public void onActivityStarted(Activity a) {
+                            exp("Started: " + a.getClass().getName());
+                        }
+
+                        @Override
+                        public void onActivityResumed(Activity a) {
+                            exp("Resumed: " + a.getClass().getName());
+                        }
+
+                        @Override
+                        public void onActivityPaused(Activity a) {
+                            exp("Paused: " + a.getClass().getName());
+                        }
+
+                        @Override
+                        public void onActivityStopped(Activity a) {
+                            exp("Stopped: " + a.getClass().getName());
+                        }
+
+                        @Override
+                        public void onActivitySaveInstanceState(Activity a, Bundle b) {
+                        }
+
+                        @Override
+                        public void onActivityDestroyed(Activity a) {
+                            exp("Destroyed: " + a.getClass().getName());
+                        }
+                    });
+            exp("lifecycle callback dipasang");
+
             Object la = loadedApk();
             Field f = la.getClass().getDeclaredField("mClassLoader");
             f.setAccessible(true);
@@ -159,15 +204,28 @@ public class LauncherActivity extends Activity {
             f.set(la, new GameClassLoader(cur, game.getClassLoader()));
             exp("classloader proses diganti");
 
+            try {
+                Field sr = la.getClass().getDeclaredField("mSplitResDirs");
+                sr.setAccessible(true);
+                String[] oldDirs = (String[]) sr.get(la);
+                List<String> all = new ArrayList<>();
+                if (oldDirs != null) all.addAll(Arrays.asList(oldDirs));
+                all.add(ai.sourceDir);
+                if (ai.splitSourceDirs != null) all.addAll(Arrays.asList(ai.splitSourceDirs));
+                sr.set(la, all.toArray(new String[0]));
+                exp("mSplitResDirs diperluas: " + all.size() + " path");
+            } catch (Throwable t) {
+                exp("mSplitResDirs gagal: " + t);
+            }
+
             Method add = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
             add.setAccessible(true);
             AssetManager am = getAssets();
-            exp("asset base: " + add.invoke(am, ai.sourceDir));
+            add.invoke(am, ai.sourceDir);
             if (ai.splitSourceDirs != null) {
-                for (String s : ai.splitSourceDirs) {
-                    exp("asset split: " + add.invoke(am, s));
-                }
+                for (String s : ai.splitSourceDirs) add.invoke(am, s);
             }
+            exp("addAssetPath selesai");
 
             exp("startActivity " + MC_MAIN + " ...");
             Intent i = new Intent();
