@@ -37,6 +37,7 @@ public class LauncherActivity extends Activity {
     private TextView tv;
     private Button btn;
     private File expLog;
+    private File nativeLog;
 
     private void say(String s) {
         Log.i(TAG, s);
@@ -50,6 +51,14 @@ public class LauncherActivity extends Activity {
             w.write(s + "\n");
         } catch (Exception ignored) {
         }
+    }
+
+    private static String readOrEmpty(File f) {
+        try {
+            if (f.exists()) return new String(Files.readAllBytes(f.toPath()));
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private Context openGame() {
@@ -77,11 +86,9 @@ public class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         expLog = new File(getFilesDir(), "exp_log.txt");
-        String prev = "";
-        try {
-            if (expLog.exists()) prev = new String(Files.readAllBytes(expLog.toPath()));
-        } catch (Exception ignored) {
-        }
+        nativeLog = new File(getFilesDir(), "native_crash.txt");
+        String prev = readOrEmpty(expLog);
+        String prevNative = readOrEmpty(nativeLog);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -98,6 +105,10 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
+        if (!prevNative.isEmpty()) {
+            out.append("=== CRASH NATIVE TERAKHIR ===\n").append(prevNative)
+                    .append("=============================\n\n");
+        }
         if (!prev.isEmpty()) {
             out.append("=== LOG EKSPERIMEN TERAKHIR ===\n").append(prev)
                     .append("===============================\n\n");
@@ -130,7 +141,10 @@ public class LauncherActivity extends Activity {
     private void experiment() {
         btn.setEnabled(false);
         expLog.delete();
-        exp("== EKSPERIMEN 1b-4 ==");
+        nativeLog.delete();
+        NativeBridge.installCrashHandler(nativeLog.getAbsolutePath());
+        exp("== EKSPERIMEN 1b-5 ==");
+        exp("penangkap crash native dipasang");
         try {
             Context game = openGame();
             ApplicationInfo ai = game.getApplicationInfo();
@@ -144,7 +158,7 @@ public class LauncherActivity extends Activity {
                 exp("CRASH Java (thread " + t.getName() + "):\n" + Log.getStackTraceString(e));
                 if (old != null) old.uncaughtException(t, e);
             });
-            exp("handler crash dipasang");
+            exp("handler crash Java dipasang");
 
             getApplication().registerActivityLifecycleCallbacks(
                     new Application.ActivityLifecycleCallbacks() {
@@ -230,6 +244,15 @@ public class LauncherActivity extends Activity {
             }
             exp("addAssetPath selesai");
 
+            exp("muat kelas " + MC_MAIN + " (tanpa init) ...");
+            Class<?> mc = Class.forName(MC_MAIN, false, gameLoader);
+            for (Class<?> k = mc; k != null; k = k.getSuperclass()) {
+                exp("  kelas: " + k.getName());
+            }
+            exp("init kelas MainActivity (static initializer) ...");
+            Class.forName(MC_MAIN, true, gameLoader);
+            exp("  init selesai");
+
             exp("startActivity " + MC_MAIN + " ...");
             Intent i = new Intent();
             i.setClassName(getPackageName(), MC_MAIN);
@@ -238,9 +261,6 @@ public class LauncherActivity extends Activity {
         } catch (Throwable t) {
             exp("GAGAL: " + Log.getStackTraceString(t));
         }
-        try {
-            say("\n" + new String(Files.readAllBytes(expLog.toPath())));
-        } catch (Exception ignored) {
-        }
+        say("\n" + readOrEmpty(expLog));
     }
 }
