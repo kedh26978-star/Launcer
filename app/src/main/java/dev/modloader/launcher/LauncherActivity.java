@@ -123,11 +123,6 @@ public class LauncherActivity extends Activity {
                 new ComponentName(MC_PACKAGE, MC_MAIN), PackageManager.GET_META_DATA);
         say("\n-- MainActivity asli --");
         say("tema id=0x" + Integer.toHexString(mi.theme));
-        try {
-            say("tema nama=" + game.getResources().getResourceName(mi.theme));
-        } catch (Throwable t) {
-            say("tema nama: tidak terbaca");
-        }
         btn.setEnabled(true);
         btn.setOnClickListener(v -> experiment());
     }
@@ -135,7 +130,7 @@ public class LauncherActivity extends Activity {
     private void experiment() {
         btn.setEnabled(false);
         expLog.delete();
-        exp("== EKSPERIMEN 1b-3 ==");
+        exp("== EKSPERIMEN 1b-4 ==");
         try {
             Context game = openGame();
             ApplicationInfo ai = game.getApplicationInfo();
@@ -201,8 +196,16 @@ public class LauncherActivity extends Activity {
             Field f = la.getClass().getDeclaredField("mClassLoader");
             f.setAccessible(true);
             ClassLoader cur = (ClassLoader) f.get(la);
-            f.set(la, new GameClassLoader(cur, game.getClassLoader()));
-            exp("classloader proses diganti");
+
+            StringBuilder dex = new StringBuilder(ai.sourceDir);
+            if (ai.splitSourceDirs != null) {
+                for (String s : ai.splitSourceDirs) dex.append(':').append(s);
+            }
+            String libPath = ai.nativeLibraryDir + ":/system/lib64:/product/lib64";
+            ClassLoader gameLoader =
+                    new dalvik.system.PathClassLoader(dex.toString(), libPath, cur);
+            f.set(la, gameLoader);
+            exp("classloader proses diganti (PathClassLoader game)");
 
             try {
                 Field sr = la.getClass().getDeclaredField("mSplitResDirs");
