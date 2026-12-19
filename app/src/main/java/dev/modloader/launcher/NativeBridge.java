@@ -10,4 +10,6 @@ public final class NativeBridge {
     public static native int loadMods(String dir);
 
     public static native void unloadMods();
+
+    public static native void installCrashHandler(String path);
 }
