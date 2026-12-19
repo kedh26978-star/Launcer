@@ -1,168 +1,145 @@
 package dev.modloader.launcher;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
-import android.widget.Button;
-import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.io.File;
-import java.io.FileWriter;
-import java.nio.file.Files;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.List;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 public class LauncherActivity extends Activity {
     private static final String TAG = "ModLoaderLauncher";
     private static final String MC_PACKAGE = "com.mojang.minecraftpe";
 
     private final StringBuilder out = new StringBuilder();
-    private TextView tv;
-    private Button btn;
-    private File logFile;
-    private String nativeDir;
 
     private void say(String s) {
         Log.i(TAG, s);
         out.append(s).append('\n');
-        if (tv != null) tv.setText(out.toString());
-        try (FileWriter w = new FileWriter(logFile, true)) {
-            w.write(s + "\n");
-        } catch (Exception ignored) {
+    }
+
+    private void probe(String label, Callable<Object> c) {
+        try {
+            say("[OK] " + label + " -> " + c.call());
+        } catch (Throwable t) {
+            say("[GAGAL] " + label + " -> " + t);
         }
+    }
+
+    private Context openGame() {
+        try {
+            return createPackageContext(MC_PACKAGE,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        }
+    }
+
+    private static Object findLib(ClassLoader cl, String name) throws Exception {
+        Method m = Class.forName("dalvik.system.BaseDexClassLoader")
+                .getDeclaredMethod("findLibrary", String.class);
+        m.setAccessible(true);
+        return m.invoke(cl, name);
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        logFile = new File(getFilesDir(), "last_log.txt");
-        String prev = "";
         try {
-            if (logFile.exists()) prev = new String(Files.readAllBytes(logFile.toPath()));
-        } catch (Exception ignored) {
-        }
-        logFile.delete();
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-
-        btn = new Button(this);
-        btn.setText("Muat library game (bisa crash)");
-        btn.setEnabled(false);
-        root.addView(btn);
-
-        tv = new TextView(this);
-        tv.setPadding(32, 32, 32, 32);
-        tv.setTextIsSelectable(true);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(tv);
-        root.addView(sv, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(root);
-
-        if (prev.contains("== Muat") && !prev.contains("SELESAI")) {
-            out.append("=== SESI SEBELUMNYA BERHENTI DI SINI (crash) ===\n")
-                    .append(prev).append("================================\n\n");
-        }
-
-        try {
-            run();
+            diag();
         } catch (Throwable t) {
             say("ERROR: " + t);
         }
+        TextView tv = new TextView(this);
+        tv.setPadding(32, 48, 32, 32);
+        tv.setTextIsSelectable(true);
         tv.setText(out.toString());
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        setContentView(sv);
     }
 
-    private void run() throws Exception {
-        Context game;
-        try {
-            game = createPackageContext(MC_PACKAGE,
-                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
-        } catch (PackageManager.NameNotFoundException e) {
-            say("Minecraft (" + MC_PACKAGE + ") tidak terinstal.");
+    private void diag() throws Exception {
+        say("Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+        say("ABI: " + Arrays.toString(Build.SUPPORTED_ABIS));
+        say("Mod bawaan APK: " + NativeBridge.loadMods(getApplicationInfo().nativeLibraryDir));
+
+        Context game = openGame();
+        if (game == null) {
+            say("Minecraft tidak terinstal.");
             return;
         }
-        nativeDir = game.getApplicationInfo().nativeLibraryDir;
-        say("Minecraft ditemukan.\n" + nativeDir);
+        final Context g = game;
 
-        File modsDir = new File(getFilesDir(), "mods");
-        if (!modsDir.exists() && !modsDir.mkdirs()) say("Gagal membuat " + modsDir);
-        int n = NativeBridge.loadMods(modsDir.getAbsolutePath());
-        say("Mod dari folder mods: " + n);
-        int builtin = NativeBridge.loadMods(getApplicationInfo().nativeLibraryDir);
-        say("Mod bawaan APK: " + builtin);
+        ApplicationInfo ai = g.getApplicationInfo();
+        PackageInfo pi = getPackageManager().getPackageInfo(MC_PACKAGE, PackageManager.GET_ACTIVITIES);
+        say("\n-- Info Minecraft --");
+        say("versionName: " + pi.versionName);
+        say("Application class: " + ai.className);
+        say("sourceDir: " + ai.sourceDir);
+        say("splitSourceDirs: " + Arrays.toString(ai.splitSourceDirs));
+        say("nativeLibraryDir: " + ai.nativeLibraryDir);
+        say("targetSdk: " + ai.targetSdkVersion);
 
-        if (new File(nativeDir, "libminecraftpe.so").exists()) {
-            say("\nTekan tombol di atas untuk mencoba memuat library game.");
-            btn.setEnabled(true);
-            btn.setOnClickListener(v -> loadGame());
-        } else {
-            say("\nlibminecraftpe.so tidak ada.");
+        Intent li = getPackageManager().getLaunchIntentForPackage(MC_PACKAGE);
+        ComponentName cn = li == null ? null : li.getComponent();
+        say("Launch activity: " + cn);
+
+        say("\n-- Daftar Activity --");
+        if (pi.activities != null) {
+            for (ActivityInfo a : pi.activities) {
+                say("  " + a.name + " | proses=" + a.processName);
+            }
         }
-    }
 
-    private void loadGame() {
-        btn.setEnabled(false);
-        say("\n== Muat library game ==");
-        try {
-            File dir = new File(nativeDir);
-            File[] files = dir.listFiles();
-            List<File> pending = new ArrayList<>();
-            if (files != null) {
-                for (File f : files) {
-                    String nm = f.getName();
-                    if (nm.endsWith(".so")
-                            && !nm.equals("libminecraftpe.so")
-                            && !nm.equals("libpairipcore.so")) {
-                        pending.add(f);
-                    }
-                }
-            }
-            Collections.sort(pending);
+        say("\n-- Classloader game --");
+        final ClassLoader gl = g.getClassLoader();
+        say(String.valueOf(gl));
+        final String mainName = cn != null ? cn.getClassName()
+                : "com.mojang.minecraftpe.MainActivity";
+        probe("load " + mainName + " (tanpa init)", () -> {
+            Class<?> c = Class.forName(mainName, false, gl);
+            return c + " super=" + c.getSuperclass();
+        });
+        probe("findLibrary(minecraftpe)", () -> findLib(gl, "minecraftpe"));
+        probe("findLibrary(pairipcore)", () -> findLib(gl, "pairipcore"));
 
-            Map<String, String> err = new HashMap<>();
-            boolean progress = true;
-            while (!pending.isEmpty() && progress) {
-                progress = false;
-                for (Iterator<File> it = pending.iterator(); it.hasNext(); ) {
-                    File f = it.next();
-                    say("Memuat " + f.getName() + " ...");
-                    try {
-                        System.load(f.getAbsolutePath());
-                        say("  OK");
-                        it.remove();
-                        progress = true;
-                    } catch (UnsatisfiedLinkError e) {
-                        err.put(f.getName(), String.valueOf(e.getMessage()));
-                        say("  ditunda: " + e.getMessage());
-                    }
-                }
-            }
-            for (File f : pending) {
-                say("GAGAL " + f.getName() + ": " + err.get(f.getName()));
-            }
-
-            File pip = new File(dir, "libpairipcore.so");
-            if (pip.exists()) {
-                say("Memuat libpairipcore.so ...");
-                System.load(pip.getAbsolutePath());
-                say("  OK");
-            }
-            say("Memuat libminecraftpe.so ...");
-            System.load(new File(dir, "libminecraftpe.so").getAbsolutePath());
-            say("  OK: libminecraftpe.so ter-load");
-        } catch (Throwable t) {
-            say("GAGAL: " + t);
-        }
-        say("SELESAI");
+        say("\n-- Uji refleksi (hanya baca) --");
+        final Object[] holder = new Object[2];
+        probe("ActivityThread.currentActivityThread()", () -> {
+            Method m = Class.forName("android.app.ActivityThread")
+                    .getDeclaredMethod("currentActivityThread");
+            m.setAccessible(true);
+            holder[0] = m.invoke(null);
+            return holder[0] != null;
+        });
+        probe("ActivityThread.mPackages", () -> {
+            Field f = Class.forName("android.app.ActivityThread").getDeclaredField("mPackages");
+            f.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) f.get(holder[0]);
+            holder[1] = map;
+            return map.size() + " entri: " + map.keySet();
+        });
+        probe("LoadedApk.mClassLoader (paket kita)", () -> {
+            Map<?, ?> map = (Map<?, ?>) holder[1];
+            Object la = ((WeakReference<?>) map.get(getPackageName())).get();
+            Field f = la.getClass().getDeclaredField("mClassLoader");
+            f.setAccessible(true);
+            return f.get(la);
+        });
     }
 }
