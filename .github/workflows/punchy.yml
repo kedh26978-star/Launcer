@@ -16,60 +16,331 @@ jobs:
           NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           cat > main.cpp <<'EOF'
+          #include <pl/Input.hpp>
           #include <pl/Mod.hpp>
           #include <pl/ModMenu.hpp>
-          #include <pl/ModMenuConfig.hpp>
+          #include <cmath>
+          #include <mutex>
           #include <string>
+          #include <vector>
 
           namespace {
           using namespace pl::modmenu;
           constexpr const char *kModule = "punchy.menu";
           constexpr const char *kButton = "punchy.button";
 
-          ConfigNodeV2 node(const char *cat, const char *key, const char *title, const char *desc,
-                            ConfigControlTypeV2 type, const char *def) {
-              ConfigNodeV2 n;
-              n.id = key; n.key = key; n.category = cat; n.title = title;
-              n.description = desc; n.type = type; n.defaultValue = def;
-              return n;
-          }
+          enum Kind { Section, Switch, Segment, Note, Slider };
+          struct Row {
+              Kind kind; const char *title; const char *desc;
+              std::vector<const char *> options; int value;
+              bool off = false; int def = -1;
+          };
+          struct Tab { const char *name; uint32_t color; const char *sub; std::vector<Row> rows; };
+          struct Hit { float x, y, w, h; int action, a, b; };
+          enum Action { Close, PickTab, Flip, Pick, Master, Slide };
 
-          ConfigNodeV2 toggle(const char *cat, const char *key, const char *title, const char *desc, bool on) {
-              return node(cat, key, title, desc, ConfigControlTypeV2::Toggle, on ? "true" : "false");
-          }
+          std::mutex gMutex;
+          bool gAlive = false, gOpen = false, gMoved = false;
+          int gTab = 0, gEnabled = 1, gPointer = -1, gSlide = -1;
+          float gSlideX = 0, gSlideW = 1;
+          float gScroll = 0, gMaxScroll = 0, gDownX = 0, gDownY = 0, gLastY = 0;
+          std::vector<Hit> gHits;
+          std::vector<DrawCommand> gCmds;
 
-          ConfigNodeV2 choice(const char *cat, const char *key, const char *title, const char *desc,
-                              const char *def, std::initializer_list<const char *> values) {
-              auto n = node(cat, key, title, desc, ConfigControlTypeV2::Choice, def);
-              n.choiceStyle = ConfigChoiceStyleV2::Segmented;
-              for (const char *v : values) {
-                  ConfigOptionV2 o;
-                  o.value = v; o.label = v;
-                  n.options.push_back(o);
+          std::vector<Tab> gTabs = {
+              {"General", 0xFF2D6CDF, "Dasar, kamera dan menu.", {
+                  {Section, "ANIMATION", "", {}, 0},
+                  {Segment, "Animation Speed", "Kecepatan animasi.", {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"}, 2},
+                  {Switch, "Enable Camera Animations", "Kamera ikut gerak sesuai animasi.", {}, 1},
+                  {Segment, "Inspect Volume", "Keras suara animasi inspect.", {"0", "25", "50", "75", "100"}, 4},
+                  {Section, "ARMS", "", {}, 0},
+                  {Switch, "Vanilla Empty Hand", "Tangan kosong pakai bawaan Minecraft.", {}, 0},
+                  {Switch, "Show Both Hands", "Tangan kiri tetap tampil walau kosong.", {}, 0},
+                  {Section, "TOOLS", "", {}, 0},
+                  {Switch, "Enable Tuning", "Bantuan atur posisi.", {}, 0}}},
+              {"Mix Packs", 0xFF1E5FC4, "Gabungan pack.", {{Note, "Belum ada setingan.", "", {}, 0}}},
+              {"Movement", 0xFF2F9BE8, "Gerakan tangan.", {
+                  {Section, "MOVES", "", {}, 0},
+                  {Switch, "Sprint Animation", "Animasi tangan waktu lari.", {}, 1},
+                  {Switch, "Swim Animation", "Animasi tangan waktu berenang.", {}, 1},
+                  {Switch, "Climb Animation", "Animasi tangan waktu manjat.", {}, 1}}},
+              {"Effects", 0xFFA044C8, "Glow dan efek.", {
+                  {Section, "GLOW", "", {}, 0},
+                  {Segment, "Glow Style", "Gaya glow di item.", {"Default", "Outline", "Vanilla"}, 0},
+                  {Segment, "Glow Width", "Tebal outline.", {"Tipis", "Sedang", "Tebal"}, 1}}},
+              {"Items & World", 0xFF2E9E4F, "Item dan dunia.", {
+                  {Section, "ITEMS", "", {}, 0},
+                  {Switch, "3D Items", "Item pakai model 3D.", {}, 1},
+                  {Switch, "Eat Bar", "Bar progres waktu makan.", {}, 1}}},
+              {"Item Blacklist", 0xFFD9482B, "Item yang dikecualikan.", {{Note, "Belum ada setingan.", "", {}, 0}}},
+              {"Compatibility", 0xFF5BB53B, "Cara Punchy jalan bareng mod lain.", {
+                  {Switch, "Built-in Mod Support", "Dukungan mod yang gambar tangan sendiri.", {}, 1},
+                  {Switch, "Spatial GUI Support", "Belum terpasang.", {}, 1, true},
+                  {Switch, "InteractiveStuff Compat", "Perahu dan peti diurus mod itu.", {}, 0},
+                  {Switch, "First Person Model Auto Hide", "Badan disembunyiin pas nunduk.", {}, 1},
+                  {Slider, "FPM hide angle", "Sejauh apa nunduk sebelum badan hilang.", {}, 60},
+                  {Switch, "Better Combat Compat", "Kalau Better Combat terpasang.", {}, 0},
+                  {Section, "MOD LAIN", "", {}, 0},
+                  {Switch, "punchy/camera", "leaveHandsToMinecraft", {}, 1},
+                  {Switch, "punchy/brush", "brush animation", {}, 1}}},
+              {"Profiles", 0xFF3E5C7E, "Simpan setingan.", {{Note, "Belum ada setingan.", "", {}, 0}}},
+              {"Help & Support", 0xFFE0607E, "Bantuan.", {{Note, "Menu tes. Belum nyambung ke animasi.", "", {}, 0}}},
+          };
+
+          void box(float x, float y, float w, float h, uint32_t color) {
+              DrawCommand c; c.type = DrawCommandType::RectFilled;
+              c.x = x; c.y = y; c.w = w; c.h = h; c.color = color;
+              gCmds.push_back(c);
+          }
+          void text(float x, float y, const std::string &s, float size, uint32_t color) {
+              DrawCommand c; c.type = DrawCommandType::Text;
+              c.x = x; c.y = y; c.size = size; c.color = color; c.text = s;
+              gCmds.push_back(c);
+          }
+          void centered(float x, float y, float w, float h, const std::string &s, float size, uint32_t color) {
+              DrawCommand c; c.type = DrawCommandType::Text;
+              c.x = x; c.y = y; c.w = w; c.h = h; c.size = size; c.color = color; c.text = s;
+              gCmds.push_back(c);
+          }
+          const char *glyph(char ch) {
+              switch (ch) {
+                  case 'A': return "01110100011000111111100011000110001";
+                  case 'B': return "11110100011000111110100011000111110";
+                  case 'C': return "01111100001000010000100001000001111";
+                  case 'D': return "11110100011000110001100011000111110";
+                  case 'E': return "11111100001000011110100001000011111";
+                  case 'F': return "11111100001000011110100001000010000";
+                  case 'G': return "01111100001000010111100011000101111";
+                  case 'H': return "10001100011000111111100011000110001";
+                  case 'I': return "11111001000010000100001000010011111";
+                  case 'K': return "10001100101010011000101001001010001";
+                  case 'L': return "10000100001000010000100001000011111";
+                  case 'M': return "10001110111010110101100011000110001";
+                  case 'N': return "10001110011010110011100011000110001";
+                  case 'O': return "01110100011000110001100011000101110";
+                  case 'P': return "11110100011000111110100001000010000";
+                  case 'R': return "11110100011000111110101001001010001";
+                  case 'S': return "01111100001000001110000010000111110";
+                  case 'T': return "11111001000010000100001000010000100";
+                  case 'U': return "10001100011000110001100011000101110";
+                  case 'V': return "10001100011000110001100010101000100";
+                  case 'W': return "10001100011000110101101011101110001";
+                  case 'X': return "10001100010101000100010101000110001";
+                  case 'Y': return "10001100010101000100001000010000100";
+                  case '!': return "00100001000010000100001000000000100";
+                  case '&': return "01100100101010001000101011001001101";
+                  default: return nullptr;
               }
-              return n;
+          }
+          float blockWidth(const std::string &s, float px) { return s.size() * 6 * px - px; }
+          // chunky capital letters, one rectangle per horizontal run of pixels
+          void block(float x, float y, const std::string &s, float px, uint32_t color) {
+              for (char ch : s) {
+                  if (ch >= 'a' && ch <= 'z') ch -= 32;
+                  if (const char *g = glyph(ch)) {
+                      for (int r = 0; r < 7; ++r) for (int c = 0; c < 5;) {
+                          if (g[r * 5 + c] != '1') { ++c; continue; }
+                          int e = c; while (e < 5 && g[r * 5 + e] == '1') ++e;
+                          box(x + c * px, y + r * px, (e - c) * px * 1.15f, px, color);
+                          c = e;
+                      }
+                  }
+                  x += 6 * px;
+              }
+          }
+          void icon(float u, float x, float y, uint32_t color, int kind) {
+              static const char *art[] = {"0101011111110111111101010", "1101111011000001101111011", "0010000010111110001000100",
+                  "0000001110111111111100000", "0000000100011101111111111", "0010000100001000000000100",
+                  "0111001010111110101001110", "0111001110000001111111111", "1111010001001100000000100"};
+              box(x, y, 11 * u, 11 * u, color);
+              for (int r = 0; r < 5; ++r) for (int c = 0; c < 5; ++c)
+                  if (art[kind][r * 5 + c] == '1') box(x + (2 + c * 1.4f) * u, y + (2 + r * 1.4f) * u, 1.4f * u, 1.4f * u, 0xFFFFFFFF);
+          }
+          void button(float u, float x, float y, float w, float h, const std::string &s, bool on) {
+              box(x, y, w, h, 0xFF101010);
+              box(x + u, y + u, w - 2 * u, h - 2 * u, on ? 0xFFFFD75E : 0xFF9A9A9A);
+              box(x + u, y + 3 * u, w - 2 * u, h - 4 * u, on ? 0xFFE0A526 : 0xFF6E6E6E);
+              centered(x, y, w, h, s, 8.5f * u, 0xFFFFFFFF);
+          }
+          void toggle(float u, float x, float y, bool on, bool dim = false) {
+              uint32_t a = dim ? 0x70FFFFFF : 0xFFFFFFFF;
+              box(x, y, 30 * u, 15 * u, 0xFF101010 & a);
+              box(x + u, y + u, 28 * u, 13 * u, (on ? 0xFFE0A526 : 0xFF3A3A3A) & a);
+              box(x + (on ? 15 : 1) * u, y + u, 14 * u, 13 * u, 0xFFE8E8E8 & a);
+              box(x + (on ? 15 : 1) * u, y + 11 * u, 14 * u, 3 * u, 0xFF9A9A9A & a);
+              text(x + (on ? 6 : 19) * u, y + 11 * u, on ? "I" : "O", 8 * u, 0xFFFFFFFF & a);
           }
 
-          std::string schema() {
-              ConfigSchemaBuilder b;
-              b.category("general", "General", "Dasar (belum nyambung ke animasi)")
-               .category("movement", "Movement", "Gerakan tangan")
-               .category("effects", "Effects", "Efek tampilan")
-               .category("items", "Items & World", "Item dan dunia")
-               .defaultCategory("general");
-              b.node(toggle("general", "enabled", "Enable Punchy", "Nyalain Punchy", true))
-               .node(choice("general", "speed", "Animation Speed", "Kecepatan animasi", "1x",
-                            {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"}))
-               .node(toggle("general", "camera", "Camera Animations", "Gerakan kamera", true))
-               .node(choice("general", "inspect_volume", "Inspect Volume", "Suara inspect", "100",
-                            {"0", "25", "50", "75", "100"}))
-               .node(toggle("movement", "both_hands", "Show Both Hands", "Tampilkan dua tangan", false))
-               .node(toggle("movement", "vanilla_hand", "Vanilla Empty Hand", "Tangan kosong bawaan", false))
-               .node(choice("effects", "glow_style", "Glow Style", "Gaya glow", "Default",
-                            {"Default", "Outline", "Vanilla"}))
-               .node(toggle("items", "models_3d", "3D Items", "Model item 3D", true))
-               .node(toggle("items", "eat_bar", "Eat Bar", "Bar progres makan", true));
-              return b.toJson();
+          // gMutex must be held
+          void render() {
+              gCmds.clear();
+              gHits.clear();
+              if (!gOpen) { submitDrawCommands(kModule, gCmds); return; }
+              HudSurfaceSize s = getHudSurfaceSize();
+              float W = s.width > 0 ? s.width : 2340.f, H = s.height > 0 ? s.height : 1080.f;
+              float u = H / 360.f;
+              float ww = std::fmin(W - 32 * u, H * 1.8f), wh = H - 24 * u;
+              float wx = (W - ww) / 2, wy = 12 * u;
+              float top = wy + 20 * u, side = ww * 0.29f;
+              float cx = wx + side, cw = ww - side;
+              Tab &tab = gTabs[gTab];
+
+              box(wx - u, wy - u, ww + 2 * u, wh + 2 * u, 0xFF101010);
+              box(wx, wy, ww, wh, 0xFF4A4A4A);
+
+              // content rows first, header painted over them
+              float viewTop = top + 31 * u, viewBottom = wy + wh - u;
+              float y = viewTop - gScroll, total = 0;
+              for (int i = 0; i < (int)tab.rows.size(); ++i) {
+                  Row &r = tab.rows[i];
+                  float h = (r.kind == Section ? 20 : r.kind == Segment ? 46 : r.kind == Slider ? 40 : r.kind == Switch ? 30 : 24) * u;
+                  if (y >= viewTop - 1 && y + h <= viewBottom + 1) {
+                      if (r.kind == Section) {
+                          block(cx + 8 * u, y + 7 * u, r.title, 1.3f * u, 0xFFFFFFFF);
+                          float lx = cx + 14 * u + blockWidth(r.title, 1.3f * u);
+                          box(lx, y + 11 * u, cx + cw - 10 * u - lx, u, 0xFF6A6A6A);
+                      } else if (r.kind == Note) {
+                          text(cx + 8 * u, y + 15 * u, r.title, 8.5f * u, 0xFFCCCCCC);
+                      } else {
+                          uint32_t fg = r.off ? 0xFF808080 : 0xFFFFFFFF;
+                          text(cx + 8 * u, y + 13 * u, r.title, 8.5f * u, fg);
+                          text(cx + 8 * u, y + 24 * u, r.desc, 7.5f * u, r.off ? 0xFF707070 : 0xFFC0C0C0);
+                          box(cx + 4 * u, y + h - u, cw - 12 * u, u, 0xFF333333);
+                          if (r.kind == Switch) {
+                              toggle(u, cx + cw - 42 * u, y + 7 * u, r.value != 0, r.off);
+                              if (!r.off) gHits.push_back({cx, y, cw, h, Flip, i, 0});
+                          } else if (r.kind == Slider) {
+                              float sx = cx + 10 * u, sw = cw - 24 * u, f = r.value / 90.f;
+                              text(cx + cw - 24 * u, y + 13 * u, std::to_string(r.value), 8 * u, 0xFFFFFFFF);
+                              box(sx, y + 31 * u, sw, 3 * u, 0xFF222222);
+                              box(sx, y + 31 * u, sw * f, 3 * u, 0xFFE0A526);
+                              box(sx + sw * f - 3 * u, y + 28 * u, 6 * u, 9 * u, 0xFFE8E8E8);
+                              gHits.push_back({sx - 6 * u, y + 26 * u, sw + 12 * u, 14 * u, Slide, i, 0});
+                          } else {
+                              int n = (int)r.options.size();
+                              float bw = (cw - 18 * u) / n;
+                              for (int k = 0; k < n; ++k) {
+                                  float bx = cx + 8 * u + k * bw;
+                                  button(u, bx, y + 28 * u, bw - u, 15 * u, r.options[k], r.value == k);
+                                  gHits.push_back({bx, y + 28 * u, bw, 15 * u, Pick, i, k});
+                              }
+                          }
+                      }
+                  }
+                  y += h; total += h;
+              }
+              gMaxScroll = std::fmax(0.f, total - (viewBottom - viewTop));
+
+              block(cx + 8 * u, top + 6 * u, tab.name, 1.5f * u, 0xFFFFFFFF);
+              text(cx + 8 * u, top + 27 * u, tab.sub, 7.5f * u, 0xFFC0C0C0);
+              box(cx, viewTop - u, cw, u, 0xFF2A2A2A);
+              int changed = 0;
+              for (auto &t : gTabs) for (auto &r : t.rows) if (r.def >= 0 && r.value != r.def) ++changed;
+              box(cx + cw - 144 * u, top + 8 * u, 78 * u, 15 * u, 0xFF222222);
+              text(cx + cw - 138 * u, top + 19 * u, "Search", 8 * u, 0xFF9A9A9A);
+              button(u, cx + cw - 62 * u, top + 8 * u, 56 * u, 15 * u, "Changed (" + std::to_string(changed) + ")", false);
+              if (gMaxScroll > 0) {
+                  float view = viewBottom - viewTop, th = view * view / total;
+                  box(wx + ww - 3 * u, viewTop + (view - th) * gScroll / gMaxScroll, 3 * u, th, 0xFF9A9A9A);
+              }
+
+              // title bar
+              box(wx, wy, ww, 20 * u, 0xFFE4E4E4);
+              box(wx, wy + 18 * u, ww, 2 * u, 0xFFA0A0A0);
+              block(wx + (ww - blockWidth("PUNCHY", 1.4f * u)) / 2, wy + 5 * u, "PUNCHY", 1.4f * u, 0xFF222222);
+              button(u, wx + 5 * u, wy + 2 * u, 84 * u, 15 * u, "Profile: default", false);
+              block(wx + ww - 14 * u, wy + 5 * u, "X", 1.4f * u, 0xFF222222);
+              gHits.push_back({wx + ww - 28 * u, wy, 28 * u, 22 * u, Close, 0, 0});
+
+              // sidebar
+              box(wx, top, side, wh - 20 * u, 0xFF262626);
+              box(cx - u, top, u, wh - 20 * u, 0xFF101010);
+              box(wx + 5 * u, top + 5 * u, side - 10 * u, 62 * u, 0xFF1C1C1C);
+              float px = std::fmin(4.f * u, (side - 24 * u) / 41.f);
+              float lx = wx + (side - blockWidth("PUNCHY!", px)) / 2, ly = top + 36 * u - 3.5f * px;
+              block(lx + px * .7f, ly + px * .9f, "PUNCHY!", px, 0xFF7A2E0C);
+              block(lx, ly, "PUNCHY!", px, 0xFFFFB324);
+              float dy = top + 72 * u;
+              box(wx + 6 * u, dy, side - 12 * u, 15 * u, 0xFF101010);
+              box(wx + 7 * u, dy + u, side - 14 * u, 13 * u, 0xFFFFD75E);
+              box(wx + 7 * u, dy + 3 * u, side - 14 * u, 11 * u, 0xFFE0A526);
+              block(wx + (side - blockWidth("DONE", 1.3f * u)) / 2, dy + 3 * u, "DONE", 1.3f * u, 0xFF221600);
+              gHits.push_back({wx, dy, side, 15 * u, Close, 0, 0});
+              text(wx + 8 * u, top + 101 * u, "Enable Punchy", 8 * u, 0xFFFFFFFF);
+              toggle(u, wx + side - 36 * u, top + 91 * u, gEnabled != 0);
+              gHits.push_back({wx, top + 89 * u, side, 19 * u, Master, 0, 0});
+
+              float ty = top + 110 * u;
+              float th = std::fmin(18 * u, (wy + wh - ty - 22 * u) / gTabs.size());
+              for (int i = 0; i < (int)gTabs.size(); ++i) {
+                  if (i == 0 || i == 7) {
+                      text(wx + 8 * u, ty + 8 * u, i == 0 ? "PUNCHY" : "MORE", 7 * u, 0xFF9A9A9A);
+                      ty += 10 * u;
+                  }
+                  if (i == gTab) {
+                      box(wx, ty, side - u, th, 0xFF454545);
+                      box(wx, ty, 3 * u, th, 0xFFE0A526);
+                  }
+                  icon(u, wx + 9 * u, ty + th / 2 - 5.5f * u, gTabs[i].color, i);
+                  text(wx + 25 * u, ty + th / 2 + 3 * u, gTabs[i].name, 8 * u, i == gTab ? 0xFFFFFFFF : 0xFFD0D0D0);
+                  gHits.push_back({wx, ty, side, th, PickTab, i, 0});
+                  ty += th;
+              }
+              submitDrawCommands(kModule, gCmds);
+          }
+
+          void slide(float x) {
+              float f = std::fmin(1.f, std::fmax(0.f, (x - gSlideX) / gSlideW));
+              gTabs[gTab].rows[gSlide].value = (int)std::lround(f * 90);
+          }
+
+          void tap(float x, float y) {
+              for (auto it = gHits.rbegin(); it != gHits.rend(); ++it) {
+                  const Hit h = *it;
+                  if (x < h.x || x > h.x + h.w || y < h.y || y > h.y + h.h) continue;
+                  if (h.action == Close) gOpen = false;
+                  if (h.action == PickTab) { gTab = h.a; gScroll = 0; }
+                  if (h.action == Flip) gTabs[gTab].rows[h.a].value ^= 1;
+                  if (h.action == Pick) gTabs[gTab].rows[h.a].value = h.b;
+                  if (h.action == Master) gEnabled ^= 1;
+                  return;
+              }
+          }
+
+          bool onTouch(const pl::input::TouchEvent &e) {
+              std::lock_guard<std::mutex> lock(gMutex);
+              if (!gOpen) return false;
+              int action = e.action & 0xff;
+              if (action == 0 || action == 5) {
+                  if (gPointer < 0 || action == 0) {
+                      gPointer = e.pointerId;
+                      gDownX = e.x; gDownY = gLastY = e.y; gMoved = false;
+                      gSlide = -1;
+                      for (const Hit &h : gHits)
+                          if (h.action == Slide && e.x >= h.x && e.x <= h.x + h.w && e.y >= h.y && e.y <= h.y + h.h) {
+                              gSlide = h.a;
+                              gSlideX = h.x + h.h * 6 / 14; gSlideW = h.w - h.h * 12 / 14;
+                              slide(e.x); render();
+                              break;
+                          }
+                  }
+              } else if (e.pointerId == gPointer && action == 2 && gSlide >= 0) {
+                  slide(e.x); render();
+              } else if (e.pointerId == gPointer && action == 2) {
+                  if (std::fabs(e.x - gDownX) > 20 || std::fabs(e.y - gDownY) > 20) gMoved = true;
+                  if (gMoved) {
+                      gScroll = std::fmin(gMaxScroll, std::fmax(0.f, gScroll + gLastY - e.y));
+                      gLastY = e.y;
+                      render();
+                  }
+              } else if (action == 3) {
+                  gPointer = -1;
+              } else if (e.pointerId == gPointer && (action == 1 || action == 6)) {
+                  gPointer = -1;
+                  if (!gMoved && gSlide < 0) { tap(e.x, e.y); render(); }
+                  gSlide = -1;
+              }
+              return true;
           }
 
           class PunchyMod {
@@ -78,11 +349,11 @@ jobs:
 
               bool enable() {
                   bool ok = ModuleBuilder(kModule, "Punchy")
-                                .description("Menu Punchy (tes tahap 2)")
+                                .description("Menu Punchy (tes tahap 4)")
                                 .modId("Punchy")
                                 .defaultEnabled(true)
+                                .hideInHudEditor()
                                 .registerModule();
-                  ok = setConfigSchemaJson(kModule, schema()) && ok;
                   ok = ButtonBuilder(kButton, "Tombol Punchy")
                            .moduleId(kModule)
                            .modId("Punchy")
@@ -90,18 +361,35 @@ jobs:
                            .behavior(ButtonBehavior::Click)
                            .sizeScale(2.0f, 1.0f)
                            .onEvent([](std::string_view, ButtonEvent event, float) {
-                               if (event == ButtonEvent::Click) requestOpenMenu();
+                               if (event != ButtonEvent::Click) return;
+                               std::lock_guard<std::mutex> lock(gMutex);
+                               if (!gAlive) return;
+                               gOpen = !gOpen;
+                               gPointer = -1;
+                               render();
                            })
                            .registerButton() && ok;
+                  std::lock_guard<std::mutex> lock(gMutex);
+                  gAlive = true;
+                  for (auto &t : gTabs) for (auto &r : t.rows) if (r.def < 0) r.def = r.value;
+                  if (!mHooked) { pl::input::registerTouchCallback(onTouch); mHooked = true; }
                   return ok;
               }
 
               bool disable() {
+                  {
+                      std::lock_guard<std::mutex> lock(gMutex);
+                      gAlive = false;
+                      gOpen = false;
+                      render();
+                  }
                   unregisterButton(kButton);
-                  clearConfigSchema(kModule);
                   unregisterModule(kModule);
                   return true;
               }
+
+          private:
+              bool mHooked = false;
           };
           } // namespace
 
@@ -121,7 +409,7 @@ jobs:
             "type": "preload-native",
             "name": "Punchy",
             "author": "pribadi",
-            "version": "0.2.0",
+            "version": "0.4.0",
             "entry": "libpunchy.so",
             "minecraft_versions": []
           }
