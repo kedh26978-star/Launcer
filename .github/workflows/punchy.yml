@@ -18,34 +18,88 @@ jobs:
           cat > main.cpp <<'EOF'
           #include <pl/Mod.hpp>
           #include <pl/ModMenu.hpp>
+          #include <pl/ModMenuConfig.hpp>
+          #include <string>
 
           namespace {
+          using namespace pl::modmenu;
           constexpr const char *kModule = "punchy.menu";
           constexpr const char *kButton = "punchy.button";
+
+          ConfigNodeV2 node(const char *cat, const char *key, const char *title, const char *desc,
+                            ConfigControlTypeV2 type, const char *def) {
+              ConfigNodeV2 n;
+              n.id = key; n.key = key; n.category = cat; n.title = title;
+              n.description = desc; n.type = type; n.defaultValue = def;
+              return n;
+          }
+
+          ConfigNodeV2 toggle(const char *cat, const char *key, const char *title, const char *desc, bool on) {
+              return node(cat, key, title, desc, ConfigControlTypeV2::Toggle, on ? "true" : "false");
+          }
+
+          ConfigNodeV2 choice(const char *cat, const char *key, const char *title, const char *desc,
+                              const char *def, std::initializer_list<const char *> values) {
+              auto n = node(cat, key, title, desc, ConfigControlTypeV2::Choice, def);
+              n.choiceStyle = ConfigChoiceStyleV2::Segmented;
+              for (const char *v : values) {
+                  ConfigOptionV2 o;
+                  o.value = v; o.label = v;
+                  n.options.push_back(o);
+              }
+              return n;
+          }
+
+          std::string schema() {
+              ConfigSchemaBuilder b;
+              b.category("general", "General", "Dasar (belum nyambung ke animasi)")
+               .category("movement", "Movement", "Gerakan tangan")
+               .category("effects", "Effects", "Efek tampilan")
+               .category("items", "Items & World", "Item dan dunia")
+               .defaultCategory("general");
+              b.node(toggle("general", "enabled", "Enable Punchy", "Nyalain Punchy", true))
+               .node(choice("general", "speed", "Animation Speed", "Kecepatan animasi", "1x",
+                            {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"}))
+               .node(toggle("general", "camera", "Camera Animations", "Gerakan kamera", true))
+               .node(choice("general", "inspect_volume", "Inspect Volume", "Suara inspect", "100",
+                            {"0", "25", "50", "75", "100"}))
+               .node(toggle("movement", "both_hands", "Show Both Hands", "Tampilkan dua tangan", false))
+               .node(toggle("movement", "vanilla_hand", "Vanilla Empty Hand", "Tangan kosong bawaan", false))
+               .node(choice("effects", "glow_style", "Glow Style", "Gaya glow", "Default",
+                            {"Default", "Outline", "Vanilla"}))
+               .node(toggle("items", "models_3d", "3D Items", "Model item 3D", true))
+               .node(toggle("items", "eat_bar", "Eat Bar", "Bar progres makan", true));
+              return b.toJson();
+          }
 
           class PunchyMod {
           public:
               bool load() { return true; }
 
               bool enable() {
-                  bool ok = pl::modmenu::ModuleBuilder(kModule, "Punchy")
-                                .description("Tes tahap 1")
+                  bool ok = ModuleBuilder(kModule, "Punchy")
+                                .description("Menu Punchy (tes tahap 2)")
                                 .modId("Punchy")
                                 .defaultEnabled(true)
                                 .registerModule();
-                  ok = pl::modmenu::ButtonBuilder(kButton, "Tombol Punchy")
+                  ok = setConfigSchemaJson(kModule, schema()) && ok;
+                  ok = ButtonBuilder(kButton, "Tombol Punchy")
                            .moduleId(kModule)
                            .modId("Punchy")
                            .label("PUNCHY")
-                           .behavior(pl::modmenu::ButtonBehavior::Click)
+                           .behavior(ButtonBehavior::Click)
                            .sizeScale(2.0f, 1.0f)
+                           .onEvent([](std::string_view, ButtonEvent event, float) {
+                               if (event == ButtonEvent::Click) requestOpenMenu();
+                           })
                            .registerButton() && ok;
                   return ok;
               }
 
               bool disable() {
-                  pl::modmenu::unregisterButton(kButton);
-                  pl::modmenu::unregisterModule(kModule);
+                  unregisterButton(kButton);
+                  clearConfigSchema(kModule);
+                  unregisterModule(kModule);
                   return true;
               }
           };
@@ -67,7 +121,7 @@ jobs:
             "type": "preload-native",
             "name": "Punchy",
             "author": "pribadi",
-            "version": "0.1.1",
+            "version": "0.2.0",
             "entry": "libpunchy.so",
             "minecraft_versions": []
           }
