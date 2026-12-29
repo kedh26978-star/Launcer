@@ -20,6 +20,11 @@ jobs:
           #include <pl/Mod.hpp>
           #include <pl/ModMenu.hpp>
           #include <cmath>
+          #include <cstdio>
+          #include <filesystem>
+          #include <fstream>
+          #include <sstream>
+          #include <thread>
           #include <mutex>
           #include <string>
           #include <vector>
@@ -34,6 +39,7 @@ jobs:
               Kind kind; const char *title; const char *desc;
               std::vector<const char *> options; int value;
               bool off = false; int def = -1;
+              const char *key = nullptr;
           };
           struct Tab { const char *name; uint32_t color; const char *sub; std::vector<Row> rows; };
           struct Hit { float x, y, w, h; int action, a, b; };
@@ -47,45 +53,160 @@ jobs:
           std::vector<Hit> gHits;
           std::vector<DrawCommand> gCmds;
 
+          Row sw(const char *t, const char *d, const char *key, int v) { return {Switch, t, d, {}, v, false, v, key}; }
+          Row pick(const char *t, const char *d, const char *key, int v, std::vector<const char *> o) {
+              return {Segment, t, d, std::move(o), v, false, v, key};
+          }
+          Row head(const char *t) { return {Section, t, "", {}, 0}; }
+          Row dummy(const char *t, int v) { return {Switch, t, "Belum ada di Punchy Bedrock.", {}, v, true, v}; }
+
           std::vector<Tab> gTabs = {
-              {"General", 0xFF2D6CDF, "Dasar, kamera dan menu.", {
-                  {Section, "ANIMATION", "", {}, 0},
-                  {Segment, "Animation Speed", "Kecepatan animasi.", {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"}, 2},
-                  {Switch, "Enable Camera Animations", "Kamera ikut gerak sesuai animasi.", {}, 1},
-                  {Segment, "Inspect Volume", "Keras suara animasi inspect.", {"0", "25", "50", "75", "100"}, 4},
-                  {Section, "ARMS", "", {}, 0},
-                  {Switch, "Vanilla Empty Hand", "Tangan kosong pakai bawaan Minecraft.", {}, 0},
-                  {Switch, "Show Both Hands", "Tangan kiri tetap tampil walau kosong.", {}, 0},
-                  {Section, "TOOLS", "", {}, 0},
-                  {Switch, "Enable Tuning", "Bantuan atur posisi.", {}, 0}}},
-              {"Mix Packs", 0xFF1E5FC4, "Gabungan pack.", {{Note, "Belum ada setingan.", "", {}, 0}}},
-              {"Movement", 0xFF2F9BE8, "Gerakan tangan.", {
-                  {Section, "MOVES", "", {}, 0},
-                  {Switch, "Sprint Animation", "Animasi tangan waktu lari.", {}, 1},
-                  {Switch, "Swim Animation", "Animasi tangan waktu berenang.", {}, 1},
-                  {Switch, "Climb Animation", "Animasi tangan waktu manjat.", {}, 1}}},
+              {"General", 0xFF2D6CDF, "Model item dan dasar.", {
+                  head("MODELS"),
+                  sw("3D Items", "Item pakai model 3D.", "v5w64_items", 1),
+                  sw("3D Totem", "Totem pakai model 3D.", "v5w64_totem", 1),
+                  sw("3D Tools", "Tools pakai model 3D.", "v5w64_tools", 0),
+                  sw("3D Armor", "Armor pakai model 3D.", "v5w64_armor", 0),
+                  head("LAINNYA"),
+                  sw("Eat Bar", "Bar progres waktu makan.", "spxs0", 1),
+                  pick("Totem Opacity", "Transparansi totem.", "iqrav", 0, {"Default", "Low", "Medium", "High"}),
+                  pick("Shield Opacity", "Transparansi shield.", "e39z5", 0, {"Default", "Low", "Medium", "High"})}},
+              {"Mix Packs", 0xFF1E5FC4, "Gabungan pack.", {{Note, "Belum ada di Punchy Bedrock.", "", {}, 0}}},
+              {"Movement", 0xFF2F9BE8, "Tangan dan badan.", {
+                  head("FIRST PERSON"),
+                  sw("Hand Status Effects", "Efek di tangan sesuai kondisi.", "st2z8_states", 1),
+                  sw("First Person Armor", "Armor kelihatan di tangan.", "st2z8_fp_armor", 1),
+                  sw("Hide the Hands", "Sembunyiin tangan.", "st2z8_hide_hands", 0),
+                  head("SKIN"),
+                  sw("3D Skin Layer", "Lapisan luar skin jadi 3D.", "i08ww", 0),
+                  pick("Skin Type", "Model tangan.", "ox0nw", 0, {"Slim", "Wide"}),
+                  head("SOUNDS"),
+                  sw("Block Landing Sounds", "Suara waktu naruh block.", "fg0f1_blocks", 1),
+                  sw("Item Swap Sounds", "Suara waktu ganti item.", "fg0f1_switch", 1),
+                  sw("Attack Sounds", "Suara waktu nyerang.", "fg0f1_attack", 1)}},
               {"Effects", 0xFFA044C8, "Glow dan efek.", {
-                  {Section, "GLOW", "", {}, 0},
-                  {Segment, "Glow Style", "Gaya glow di item.", {"Default", "Outline", "Vanilla"}, 0},
-                  {Segment, "Glow Width", "Tebal outline.", {"Tipis", "Sedang", "Tebal"}, 1}}},
-              {"Items & World", 0xFF2E9E4F, "Item dan dunia.", {
-                  {Section, "ITEMS", "", {}, 0},
-                  {Switch, "3D Items", "Item pakai model 3D.", {}, 1},
-                  {Switch, "Eat Bar", "Bar progres waktu makan.", {}, 1}}},
-              {"Item Blacklist", 0xFFD9482B, "Item yang dikecualikan.", {{Note, "Belum ada setingan.", "", {}, 0}}},
+                  head("GLOW"),
+                  pick("Glow Style", "Gaya glow di item.", "r4ytq", 0, {"Glint+Line", "Glint", "Vanilla"}),
+                  pick("Glow Width", "Tebal outline.", "auqkv", 1, {"Low", "Medium", "Max"}),
+                  pick("Glow Color", "Warna outline.", "ixpe5", 0,
+                       {"Default", "Purple", "Red", "Blue", "Cyan", "Yellow", "Orange", "White", "Green"}),
+                  pick("Totem Aura Color", "Warna outline totem.", "z3j75", 0,
+                       {"Def", "Orange", "Purple", "Pink", "Red", "Blue", "Cyan", "White", "Green", "Black", "None"})}},
+              {"Items & World", 0xFF2E9E4F, "Item dan dunia.", {{Note, "Posisi item diatur di gear resource pack.", "", {}, 0}}},
+              {"Item Blacklist", 0xFFD9482B, "Item yang dikecualikan.", {{Note, "Belum ada di Punchy Bedrock.", "", {}, 0}}},
               {"Compatibility", 0xFF5BB53B, "Cara Punchy jalan bareng mod lain.", {
-                  {Switch, "Built-in Mod Support", "Dukungan mod yang gambar tangan sendiri.", {}, 1},
-                  {Switch, "Spatial GUI Support", "Belum terpasang.", {}, 1, true},
-                  {Switch, "InteractiveStuff Compat", "Perahu dan peti diurus mod itu.", {}, 0},
-                  {Switch, "First Person Model Auto Hide", "Badan disembunyiin pas nunduk.", {}, 1},
-                  {Slider, "FPM hide angle", "Sejauh apa nunduk sebelum badan hilang.", {}, 60},
-                  {Switch, "Better Combat Compat", "Kalau Better Combat terpasang.", {}, 0},
-                  {Section, "MOD LAIN", "", {}, 0},
-                  {Switch, "punchy/camera", "leaveHandsToMinecraft", {}, 1},
-                  {Switch, "punchy/brush", "brush animation", {}, 1}}},
-              {"Profiles", 0xFF3E5C7E, "Simpan setingan.", {{Note, "Belum ada setingan.", "", {}, 0}}},
-              {"Help & Support", 0xFFE0607E, "Bantuan.", {{Note, "Menu tes. Belum nyambung ke animasi.", "", {}, 0}}},
+                  dummy("Built-in Mod Support", 1), dummy("InteractiveStuff Compat", 0),
+                  dummy("First Person Model Auto Hide", 1), dummy("Better Combat Compat", 0)}},
+              {"Profiles", 0xFF3E5C7E, "Simpan setingan.", {{Note, "Belum ada.", "", {}, 0}}},
+              {"Help & Support", 0xFFE0607E, "Bantuan.", {
+                  {Note, "Pasang resource pack Punchy Sambung.", "", {}, 0},
+                  {Note, "Ubah setingan, pencet DONE, keluar world, masuk lagi.", "", {}, 0}}},
           };
+
+          // ---- link to the resource pack ----
+          namespace fs = std::filesystem;
+          std::vector<std::string> gFiles;
+          bool gDirty = false, gScanning = false;
+          std::string gStatus = "Nyari pack...";
+
+          std::string slurp(const std::string &p) {
+              std::ifstream in(p, std::ios::binary);
+              std::ostringstream o; o << in.rdbuf();
+              return o.str();
+          }
+
+          void findPackFiles(const fs::path &root, int depth, std::vector<std::string> &out) {
+              std::error_code ec;
+              fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+              for (; !ec && it != end; it.increment(ec)) {
+                  std::error_code e2;
+                  const auto name = it->path().filename().string();
+                  if (it->is_symlink(e2)) continue;
+                  if (it->is_directory(e2)) {
+                      if (depth > 0 && name != "db") findPackFiles(it->path(), depth - 1, out);
+                  } else if (name == "yz019.json" || name == "nx523.json") {
+                      if (slurp(it->path().string()).find("q.property('pm:spxs0')") != std::string::npos)
+                          out.push_back(it->path().string());
+                  }
+              }
+          }
+
+          // value written right after `mark`, or -1
+          int readValue(const std::string &s, const std::string &mark) {
+              auto p = s.find(mark);
+              if (p == std::string::npos) return -1;
+              p += mark.size();
+              if (p >= s.size() || !isdigit((unsigned char)s[p])) return -1;
+              return atoi(s.c_str() + p);
+          }
+
+          void writeValue(std::string &s, const std::string &mark, int value) {
+              for (auto p = s.find(mark); p != std::string::npos; p = s.find(mark, p)) {
+                  p += mark.size();
+                  auto e = p;
+                  while (e < s.size() && isdigit((unsigned char)s[e])) ++e;
+                  if (e > p) s.replace(p, e - p, std::to_string(value));
+              }
+          }
+
+          std::string fallbackMark(const char *key) { return std::string("q.property('pm:") + key + "'):"; }
+
+          void render();
+
+          void scanPack() {
+              std::vector<std::string> found;
+              for (const char *root : {"/storage/emulated/0/Android/media/org.levimc.launcher",
+                                       "/storage/emulated/0/Android/data/org.levimc.launcher/files",
+                                       "/data/user/0/org.levimc.launcher",
+                                       "/storage/emulated/0/games/com.mojang"})
+                  findPackFiles(root, 14, found);
+              std::lock_guard<std::mutex> lock(gMutex);
+              gScanning = false;
+              gFiles = found;
+              if (gFiles.empty()) {
+                  gStatus = "Pack tidak ketemu";
+              } else {
+                  gStatus = "Pack tersambung";
+                  const std::string s = slurp(gFiles[0]);
+                  if (!gDirty)
+                      for (auto &t : gTabs) for (auto &r : t.rows)
+                          if (r.key) {
+                              int v = readValue(s, fallbackMark(r.key));
+                              int max = r.kind == Switch ? 1 : (int)r.options.size() - 1;
+                              if (v >= 0 && v <= max) r.value = v;
+                          }
+              }
+              if (gOpen) render();
+          }
+
+          // gMutex must be held
+          void startScan() {
+              if (gScanning) return;
+              gScanning = true;
+              std::thread(scanPack).detach();
+          }
+
+          // gMutex must be held
+          void applyToPack() {
+              if (!gDirty || gFiles.empty()) return;
+              int ok = 0;
+              for (const auto &path : gFiles) {
+                  std::string s = slurp(path);
+                  if (s.empty()) continue;
+                  for (auto &t : gTabs) for (auto &r : t.rows)
+                      if (r.key) {
+                          writeValue(s, fallbackMark(r.key), r.value);
+                          writeValue(s, std::string("v.pm_") + r.key + "=", r.value);
+                      }
+                  const std::string tmp = path + ".tmp";
+                  std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                  out << s;
+                  out.close();
+                  if (out && std::rename(tmp.c_str(), path.c_str()) == 0) ++ok;
+              }
+              gStatus = ok ? "Tersimpan, keluar world dulu" : "Gagal nyimpen";
+              if (ok) gDirty = false;
+          }
 
           void box(float x, float y, float w, float h, uint32_t color) {
               DrawCommand c; c.type = DrawCommandType::RectFilled;
@@ -94,14 +215,191 @@ jobs:
           }
           void text(float x, float y, const std::string &s, float size, uint32_t color) {
               DrawCommand c; c.type = DrawCommandType::Text;
-              c.x = x; c.y = y; c.size = size; c.color = color; c.text = s;
+              c.x = x; c.y = y; c.size = size; c.color = color; c.text = s; c.fontId = "punchy.pixel";
               gCmds.push_back(c);
           }
           void centered(float x, float y, float w, float h, const std::string &s, float size, uint32_t color) {
               DrawCommand c; c.type = DrawCommandType::Text;
-              c.x = x; c.y = y; c.w = w; c.h = h; c.size = size; c.color = color; c.text = s;
+              c.x = x; c.y = y; c.w = w; c.h = h; c.size = size; c.color = color; c.text = s; c.fontId = "punchy.pixel";
               gCmds.push_back(c);
           }
+          const char *kFont =
+              "AAEAAAAKAIAAAwAgT1MvMkUARDsAAAEoAAAAYGNtYXAADADRAAADCAAAADRnbHlmeIsUtwAABAAAADQwaGVhZC+7g2IAAACsAAAANmhoZWEFFgJVAAAA5AAA"
+              "ACRobXR4zEwAAAAAAYgAAAGAbG9jYXvNbtMAAAM8AAAAwm1heHAAdQBSAAABCAAAACBuYW1lpKQENgAAODAAAABscG9zdAADAAAAADicAAAAIAABAAAAAQAA"
+              "5ltPHV8PPPUAAwPoAAAAAOdYn+MAAAAA51if4wAAAAAB9AK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYAAAAZAH0AAEAAAAAAAAAAAAAAAAAAABgAAEAAABg"
+              "AFAAFAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwIhAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAA"
+              "ACAAfgMg/zgAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWAAAAZAAAADIAAABkAAAAlgAAAJYAAACWAAAAlgAAAEsAAABkAAAAZAAAAJYAAACWAAAASwAAAJY"
+              "AAABLAAAAlgAAAJYAAABkAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAJYAAABLAAAASwAAAH0AAACWAAAAfQAAAJYAAACWAAAAlgAAAJYAAACWAAA"
+              "AlgAAAJYAAACWAAAAlgAAAJYAAABkAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAJY"
+              "AAABkAAAAlgAAAGQAAACWAAAAlgAAAGQAAACWAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAGQAAAB9AAAAfQAAAGQAAACWAAAAlgAAAJYAAACWAAA"
+              "AlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAJYAAACWAAAAlgAAAGQAAAAyAAAAZAAAAJYAAAAAAACAAAAAwAAABQAAwABAAAAFAAEACAAAAAEAAQAAQAA"
+              "AH7//wAAACD////hAAEAAAAAAAAAAAAAACcATgDCAScBdgHQAewCGgJIAooCvwLaAvgDEwMyA6MD4AQ2BIwE3wVFBaAF4gZJBqQG1gcIBzUHcAedB9QIQAir"
+              "CSIJcgnSCj8KlArvC1ELlQvXDCsMagzMDS8Njw3pDk4OuQ8WD1YPrA/4EGAQrhDqEUYRihGqEe4SDhIrEkESlBL0EzITkhPlFCcUdBTFFPwVMxV7FbgWBBZK"
+              "FpQW2xchF1cXnxfgGCYYXBijGNsZIhlyGZ8ZzBn5GhgAAAAGAAAAAABkArwAAwAHAAsADwATABcAABE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRk"
+              "ZGRkAlhkZGRkZGRkZGRkZGRkZMhkZAAGAAABkAEsArwAAwAHAAsADwATABcAABE1MxUHNTMVBzUzFTc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkAlhkZGRkZGRk"
+              "ZMhkZGRkZGRkZAAUAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBDAEcASwBPAAARNTMVBzUzFRE1MxUHNTMVBzUzFQc1MxUHNTMV"
+              "BzUzFQc1MxURNTMVBzUzFRE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxURNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAZBk"
+              "ZMhkZAGQZGRkZGRkZGRkZGRkZGRkZGRkZGQBkGRkyGRkAZBkZGRkZGRkZGRkZGRkZGRkZGRkZAGQZGTIZGQAEQAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAj"
+              "ACcAKwAvADMANwA7AD8AQwAAETUzFQM1MxURNTMVBzUzFQc1MxURNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVETUzFQc1MxUHNTMVETUzFQM1MxVkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAGQZGT+1GRkAZBkZMhkZMhkZAH0ZGRkZGRkZGRkZGRkZGRkZGRkZGQB9GRkyGRkyGRkAZBkZP7UZGQAAA0AAAAA"
+              "AfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzAAARNTMVBzUzFQM1MxURNTMVBzUzFQM1MxU1NTMVNTUzFQM1MxUHNTMVETUzFQM1MxUHNTMVZGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkAlhkZGRkZP5wZGQB9GRkZGRk/tRkZGRkZGRkZP7UZGRkZGQB9GRk/nBkZGRkZAAADwAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAj"
+              "ACcAKwAvADMANwA7AAARNTMVBzUzFQc1MxUHNTMVETUzFQM1MxUDNTMVETUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVNTUzFQc1MxVkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGRkZGRkAfRkZGRkZMhkZGRkZAH0ZGT+1GRk/tRkZAJYZGTIZGTIZGTIZGQB9GRk/nBkZGRkZMhkZAAABAAAAZAAyAK8AAMABwALAA8AABE1MxUHNTMV"
+              "NTUzFQc1MxVkZGRkZGQCWGRkyGRkyGRkZGRkAAAHAAAAAAEsArwAAwAHAAsADwATABcAGwAAETUzFQc1MxUHNTMVETUzFQM1MxURNTMVAzUzFWRkZGRkZGRk"
+              "ZGRkAZBkZGRkZGRkZAEsZGT+cGRkAfRkZP2oZGQAAAcAAAAAASwCvAADAAcACwAPABMAFwAbAAARNTMVAzUzFRE1MxUDNTMVETUzFQc1MxUHNTMVZGRkZGRk"
+              "ZGRkZGQCWGRk/ahkZAH0ZGT+cGRkASxkZGRkZGRkZAAACwAAAGQB9AJYAAMABwALAA8AEwAXABsAHwAjACcAKwAAETUzFTU1MxUHNTMVBzUzFRE1MxUHNTMV"
+              "BzUzFRE1MxUHNTMVBzUzFTU1MxVkZGRkZGRkZGRkZGRkZGRkZAEsZGTIZGTIZGTIZGQBLGRkZGRkZGRkASxkZMhkZMhkZMhkZAAACQAAAGQB9AJYAAMABwAL"
+              "AA8AEwAXABsAHwAjAAARNTMVMTUzFTU1MxUHNTMVBzUzFQc1MxUHNTMVNTUzFTE1MxVkZGRkZGRkZGRkZGRkASxkZGRkyGRkZGRkZGRkZGRkZGRkyGRkZGQA"
+              "AAQAAAAAAMgBLAADAAcACwAPAAA1NTMVBzUzFTU1MxUHNTMVZGRkZGRkyGRkyGRkyGRkZGRkAAUAAAEsAfQBkAADAAcACwAPABMAABE1MxUxNTMVMTUzFTE1"
+              "MxUxNTMVZGRkZGQBLGRkZGRkZGRkZGQAAAQAAAAAAMgAyAADAAcACwAPAAA1NTMVBzUzFTU1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkAAUAAABkAfQCWAAD"
+              "AAcACwAPABMAADU1MxU1NTMVNTUzFTU1MxU1NTMVZGRkZGRkZGRkZGRkZGRkZGRkZGQAEwAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwA7"
+              "AD8AQwBHAEsAABE1MxUHNTMVBzUzFQc1MxUHNTMVETUzFQM1MxUHNTMVETUzFQM1MxUDNTMVETUzFQc1MxUDNTMVETUzFQc1MxUHNTMVBzUzFQc1MxVkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQB9GRkZGRkZGRkZGRkZGRkAfRkZP5wZGTIZGQCWGRk/tRkZP7UZGQCWGRkyGRk/nBkZAH0ZGRkZGRkZGRk"
+              "ZGRkZGQAAAoAAAAAASwCvAADAAcACwAPABMAFwAbAB8AIwAnAAARNTMVAzUzFRE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUxNTMVZGRkZGRkZGRkZGRk"
+              "ZGRkZGQB9GRk/gxkZAJYZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAAADgAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwAAETUzFQM1MxURNTMV"
+              "AzUzFQc1MxURNTMVAzUzFQc1MxURNTMVAzUzFQM1MxURNTMVBzUzFQM1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAH0ZGT+DGRkAlhkZP4MZGRkZGQCWGRk"
+              "/nBkZMhkZAJYZGT+1GRk/tRkZAH0ZGRkZGT+cGRkAA4AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzADcAABE1MxUDNTMVETUzFQM1MxURNTMV"
+              "BzUzFQM1MxURNTMVBzUzFQc1MxUDNTMVETUzFQM1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRk/gxkZAH0ZGT9qGRkAlhkZMhkZP5wZGQCWGRk"
+              "ZGRkyGRk/tRkZAJYZGT+cGRkZGRkAAAOAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3AAARNTMVBzUzFTU1MxUHNTMVETUzFQM1MxURNTMV"
+              "BzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVNTUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkASxkZGRkZMhkZMhkZAEsZGT+1GRkAZBkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZMhkZAAAEQAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwA7AD8AQwAAETUzFQc1MxUHNTMVAzUzFRE1MxUHNTMVAzUzFRE1MxUHNTMV"
+              "AzUzFRE1MxUHNTMVAzUzFRE1MxUDNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAJYZGRkZGRkZGT+1GRkAfRkZMhkZP5wZGQCWGRk"
+              "yGRk/nBkZAJYZGTIZGT+cGRkAlhkZP7UZGRkZGRkZGQADwAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwA7AAARNTMVBzUzFQc1MxUHNTMV"
+              "ETUzFQc1MxUDNTMVETUzFQM1MxUDNTMVETUzFQM1MxUDNTMVNTUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAZBkZGRkZGRkZGRkZAGQZGTIZGT+"
+              "1GRkAlhkZP7UZGT+1GRkAlhkZP7UZGT+1GRkyGRkZGRkAAALAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAAARNTMVMTUzFQM1MxUHNTMVBzUzFRE1"
+              "MxUDNTMVETUzFQc1MxU1NTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkAlhkZGRk/nBkZGRkZGRkZAJYZGT+1GRkASxkZMhkZMhkZGRkZAARAAAAAAH0ArwAAwAH"
+              "AAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBDAAARNTMVBzUzFQc1MxUHNTMVETUzFQM1MxUDNTMVETUzFQM1MxUDNTMVETUzFQM1MxUDNTMVETUzFQc1"
+              "MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAfRkZGRkZMhkZGRkZAH0ZGT+1GRk/tRkZAJYZGT+1GRk/tRkZAJYZGT+1GRk/tRkZAH0"
+              "ZGRkZGTIZGRkZGQAAA8AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzADcAOwAAETUzFQc1MxU1NTMVAzUzFQM1MxURNTMVAzUzFQM1MxURNTMV"
+              "AzUzFQc1MxURNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAH0ZGRkZGTIZGT+1GRk/tRkZAJYZGT+1GRk/tRkZAJYZGT+1GRkyGRk"
+              "AZBkZGRkZGRkZGRkZAAACAAAAGQAyAJYAAMABwALAA8AEwAXABsAHwAAETUzFQc1MxUHNTMVBzUzFRE1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZAH0"
+              "ZGRkZGTIZGRkZGQBkGRkZGRkyGRkZGRkAAgAAAAAAMgCWAADAAcACwAPABMAFwAbAB8AABE1MxUHNTMVBzUzFQc1MxURNTMVBzUzFQc1MxUHNTMVZGRkZGRk"
+              "ZGRkZGRkZGQB9GRkZGRkyGRkyGRkAfRkZGRkZMhkZGRkZAAHAAAAAAGQArwAAwAHAAsADwATABcAGwAAETUzFTU1MxUHNTMVETUzFQM1MxURNTMVAzUzFWRk"
+              "ZGRkZGRkZGQBLGRkZGRkyGRkASxkZP5wZGQB9GRk/ahkZAAKAAAAyAH0AfQAAwAHAAsADwATABcAGwAfACMAJwAAETUzFQc1MxU1NTMVBzUzFTU1MxUHNTMV"
+              "NTUzFQc1MxU1NTMVBzUzFWRkZGRkZGRkZGRkZGRkZAGQZGTIZGTIZGTIZGTIZGTIZGTIZGTIZGTIZGTIZGQABwAAAAABkAK8AAMABwALAA8AEwAXABsAABE1"
+              "MxUDNTMVETUzFQM1MxURNTMVBzUzFTU1MxVkZGRkZGRkZGRkAlhkZP2oZGQB9GRk/nBkZAEsZGTIZGRkZGQACQAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAj"
+              "AAARNTMVNTUzFTE1MxUDNTMVBzUzFRE1MxUDNTMVNTUzFQc1MxVkZGRkZGRkZGRkZGRkAfRkZGRkZGRk/nBkZMhkZAJYZGT+1GRkyGRkZGRkAAASAAAAAAH0"
+              "ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBDAEcAABE1MxUDNTMVBzUzFRE1MxUDNTMVAzUzFRE1MxUDNTMVBzUzFQc1MxUHNTMVETUzFQM1"
+              "MxURNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQB9GRk/tRkZGRkZAH0ZGT+1GRk/tRkZAJYZGT+1GRkZGRkZGRk"
+              "ZGRkAlhkZP2oZGQB9GRkZGRkZGRkZGRkZGRkAAASAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBDAEcAABE1MxUHNTMVBzUzFQc1"
+              "MxUHNTMVBzUzFRE1MxUDNTMVETUzFQM1MxURNTMVAzUzFRE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQB"
+              "9GRkZGRkZGRkZGRkZGRkZGRkAlhkZP5wZGQBkGRk/nBkZAGQZGT+cGRkASxkZGRkZGRkZGRkZGRkZGRkZAAAFAAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAj"
+              "ACcAKwAvADMANwA7AD8AQwBHAEsATwAAETUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVAzUzFRE1MxUDNTMVAzUzFRE1MxUDNTMVAzUzFRE1"
+              "MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAJYZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRk/tRkZP7UZGQCWGRk/tRk"
+              "ZP7UZGQCWGRk/tRkZP7UZGQB9GRkZGRkyGRkZGRkAA0AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzAAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1"
+              "MxUDNTMVETUzFQM1MxURNTMVAzUzFRE1MxUDNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkAfRkZGRkZGRkZGRkZGRkZAH0ZGT9qGRkAlhkZP2oZGQCWGRk/ahk"
+              "ZAH0ZGT+cGRkAAAQAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwAAETUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUDNTMV"
+              "ETUzFQM1MxURNTMVAzUzFRE1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAJYZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRk/ahkZAJYZGT9"
+              "qGRkAfRkZP5wZGQBLGRkZGRkZGRkAAASAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBDAEcAABE1MxUHNTMVBzUzFQc1MxUHNTMV"
+              "BzUzFQc1MxURNTMVAzUzFQM1MxURNTMVAzUzFQM1MxURNTMVAzUzFQM1MxURNTMVAzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkAlhkZP7UZGT+1GRkAlhkZP7UZGT+1GRkAlhkZP7UZGT+1GRkAlhkZP2oZGQAAA4AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAn"
+              "ACsALwAzADcAABE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxURNTMVAzUzFRE1MxUDNTMVETUzFQM1MxURNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQC"
+              "WGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZP7UZGQBLGRk/tRkZAEsZGT+1GRkASxkZAAADwAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwA7"
+              "AAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVETUzFQM1MxURNTMVAzUzFQc1MxURNTMVAzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAfRk"
+              "ZGRkZGRkZGRkZGRkZAH0ZGT9qGRkAlhkZP2oZGQCWGRk/nBkZMhkZAH0ZGT+1GRkZGRkAAARAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3"
+              "ADsAPwBDAAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVETUzFTE1MxUxNTMVETUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRkZAEsZGRkZGRkASxkZGRkZGRkZGRkZGRkZGRkZGRkZAAACwAAAAABLAK8AAMABwALAA8AEwAX"
+              "ABsAHwAjACcAKwAAETUzFQM1MxURNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVETUzFQM1MxVkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZP2oZGQCWGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkAlhkZP2oZGQAAAsAAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsAADU1MxUVNTMVETUzFQM1MxURNTMVBzUzFQc1MxUHNTMV"
+              "BzUzFQc1MxURNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRk/ahkZAJYZGRkZGRkZGRkZGRkZGRkZGQB9GRkAA4AAAAAAfQCvAADAAcACwAPABMAFwAb"
+              "AB8AIwAnACsALwAzADcAABE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxURNTMVNTUzFQc1MxURNTMVAzUzFRE1MxUDNTMVZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkASxkZGRkZMhkZAEsZGT+cGRkAfRkZP2oZGQAAAsAAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsAABE1"
+              "MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUxNTMVMTUzFTE1MxUxNTMVZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQA"
+              "ABEAAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzADcAOwA/AEMAABE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxURNTMVFTUzFTU1MxU1NTMV"
+              "BzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkAfRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkZAARAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBDAAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMV"
+              "ETUzFRU1MxUVNTMVETUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZAGQZGRkZGRkZGQBkGRkZGRkZGRkZGRkZGRkZGRkZGRkAAAQAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwAAETUzFQc1MxUHNTMV"
+              "BzUzFQc1MxURNTMVAzUzFRE1MxUDNTMVETUzFQM1MxURNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAH0ZGRkZGRkZGRk"
+              "ZGRkZGQB9GRk/ahkZAJYZGT9qGRkAlhkZP2oZGQB9GRkZGRkZGRkZGRkZGRkAAAPAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAABE1"
+              "MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxURNTMVAzUzFRE1MxUDNTMVETUzFQM1MxU1NTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkAlhkZP7UZGQBLGRk/tRkZAEsZGT+1GRkyGRkZGRkAAARAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3ADsAPwBD"
+              "AAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVETUzFQM1MxUHNTMVETUzFQM1MxURNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGRkZGRkAfRkZGRkZGRkZGRkZGRkZAH0ZGT9qGRkAlhkZP5wZGTIZGQCWGRk/gxkZAGQZGRkZGRkZGRkZGTIZGQAEgAAAAAB9AK8AAMABwALAA8AEwAX"
+              "ABsAHwAjACcAKwAvADMANwA7AD8AQwBHAAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVETUzFQM1MxURNTMVAzUzFQc1MxURNTMVAzUzFQc1MxURNTMV"
+              "BzUzFQM1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRkZAJYZGT+1GRkASxkZP7UZGRkZGQBkGRk/tRkZMhk"
+              "ZAGQZGRkZGT+cGRkAA8AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzADcAOwAAETUzFQc1MxUDNTMVETUzFQM1MxUDNTMVETUzFQM1MxUDNTMV"
+              "ETUzFQM1MxUDNTMVETUzFQM1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAH0ZGRkZGT+cGRkAlhkZP7UZGT+1GRkAlhkZP7UZGT+1GRkAlhkZP7U"
+              "ZGT+1GRkAlhkZP5wZGRkZGQAAAsAAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsAABE1MxUxNTMVMTUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFRE1"
+              "MxUxNTMVZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAJYZGRkZAAADwAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAv"
+              "ADMANwA7AAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUVNTMVMTUzFTE1MxURNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkAA0AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzAAARNTMV"
+              "BzUzFQc1MxUHNTMVBzUzFRU1MxUVNTMVNTUzFRE1MxUHNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZAH0ZGRkZGRkZGRkZGRkZGQAEgAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwA7AD8AQwBHAAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1"
+              "MxUHNTMVNTUzFTU1MxUHNTMVFTUzFRE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkZMhkZGRkZGRkZAH0ZGRkZGRkZGRkZGRkZGRkZGRkZGQAAA0AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzAAARNTMV"
+              "BzUzFQM1MxUHNTMVETUzFQc1MxU1NTMVNTUzFQc1MxURNTMVBzUzFQM1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZGRkZP5wZGRkZGQBkGRkyGRk"
+              "ZGRkZGRkyGRkAZBkZGRkZP5wZGRkZGQAAAoAAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnAAARNTMVBzUzFRU1MxUVNTMVBzUzFQc1MxUHNTMVETUzFTU1"
+              "MxUHNTMVZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRkZAGQZGTIZGRkZGQAAA8AAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAz"
+              "ADcAOwAAETUzFQM1MxUHNTMVETUzFQM1MxUHNTMVETUzFQM1MxUDNTMVETUzFQc1MxUDNTMVETUzFQc1MxUDNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZAJYZGT+DGRkZGRkAlhkZP5wZGTIZGQCWGRk/tRkZP7UZGQCWGRkyGRk/nBkZAJYZGRkZGT+DGRkAAALAAAAAAEsArwAAwAHAAsADwATABcAGwAfACMAJwAr"
+              "AAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVETUzFQM1MxURNTMVAzUzFWRkZGRkZGRkZGRkZGRkZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhk"
+              "ZP2oZGQCWGRk/ahkZAAABQAAAGQB9AJYAAMABwALAA8AEwAAETUzFRU1MxUVNTMVFTUzFRU1MxVkZGRkZAH0ZGRkZGRkZGRkZGRkZGQAAAsAAAAAASwCvAAD"
+              "AAcACwAPABMAFwAbAB8AIwAnACsAABE1MxUDNTMVETUzFQM1MxURNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZAJYZGT9"
+              "qGRkAlhkZP2oZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkAAAFAAABkAH0ArwAAwAHAAsADwATAAARNTMVNTUzFTU1MxUVNTMVFTUzFWRkZGRkAZBkZGRkZGRk"
+              "ZGRkZGRkZAAABQAAAAAB9ABkAAMABwALAA8AEwAAMTUzFTE1MxUxNTMVMTUzFTE1MxVkZGRkZGRkZGRkZGRkZGQAAAMAAAGQASwCvAADAAcACwAAETUzFRU1"
+              "MxUVNTMVZGRkAlhkZGRkZGRkZAAADgAAAAAB9AH0AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMANwAANTUzFRE1MxUHNTMVBzUzFRE1MxUHNTMVBzUzFRE1"
+              "MxUHNTMVBzUzFRE1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZAEsZGTIZGTIZGQBkGRkyGRkyGRkAZBkZMhkZMhkZAEsZGRkZGRk"
+              "ZGRkZGQAABAAAAAAAfQCvAADAAcACwAPABMAFwAbAB8AIwAnACsALwAzADcAOwA/AAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVETUzFQM1MxURNTMV"
+              "AzUzFRE1MxUDNTMVETUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRkZAEsZGT+1GRkAZBkZP5wZGQB"
+              "kGRk/nBkZAEsZGRkZGRkZGQAAAoAAAAAAfQB9AADAAcACwAPABMAFwAbAB8AIwAnAAARNTMVBzUzFQc1MxURNTMVAzUzFRE1MxUDNTMVETUzFQM1MxU1NTMV"
+              "ZGRkZGRkZGRkZGRkZGRkASxkZGRkZGRkZAEsZGT+cGRkAZBkZP5wZGQBkGRk/nBkZGRkZAAQAAAAAAH0ArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AMwA3"
+              "ADsAPwAAETUzFQc1MxUHNTMVETUzFQM1MxURNTMVAzUzFRE1MxUDNTMVETUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGRkZAEsZGRkZGRkZGQBLGRk/nBkZAGQZGT+cGRkASxkZP7UZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkAAAOAAAAAAH0AfQAAwAHAAsADwATABcAGwAf"
+              "ACMAJwArAC8AMwA3AAARNTMVBzUzFQc1MxURNTMVBzUzFQc1MxURNTMVBzUzFQc1MxURNTMVBzUzFQc1MxURNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkASxkZGRkZGRkZAEsZGTIZGTIZGQBkGRkyGRkyGRkAZBkZMhkZMhkZAEsZGRkZGQACwAAAAAB9AK8AAMABwALAA8AEwAXABsAHwAjACcAKwAAETUzFTU1"
+              "MxUHNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVETUzFRU1MxVkZGRkZGRkZGRkZGRkZGRkZAEsZGTIZGRkZGRkZGRkZGRkZGRkZGQCWGRk/tRkZAEsZGRk"
+              "ZGQADQAAAAAB9AH0AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMAABE1MxU1NTMVBzUzFTU1MxUHNTMVBzUzFRE1MxUHNTMVBzUzFRE1MxUHNTMVBzUzFQc1"
+              "MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGQBLGRkZGRkyGRkyGRkyGRkyGRkAZBkZMhkZMhkZAGQZGRkZGRkZGRkZGQAAA4AAAAAAfQCvAADAAcACwAPABMAFwAb"
+              "AB8AIwAnACsALwAzADcAABE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxURNTMVNTUzFTE1MxUVNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRk"
+              "ZGRkZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkASxkZGRkZGRkZGRkZGRkZGRkZGRkAAkAAAAAASwCvAADAAcACwAPABMAFwAbAB8AIwAAETUzFQM1MxURNTMV"
+              "BzUzFQc1MxUHNTMVBzUzFQc1MxUxNTMVZGRkZGRkZGRkZGRkZGRkAZBkZP5wZGQCWGRkyGRkZGRkZGRkZGRkZGRkZGQACQAAAAABkAK8AAMABwALAA8AEwAX"
+              "ABsAHwAjAAA1NTMVFTUzFRE1MxUDNTMVETUzFQc1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZAGQZGT+cGRkAlhkZMhkZGRkZGRkZGRkZAAM"
+              "AAAAAAGQArwAAwAHAAsADwATABcAGwAfACMAJwArAC8AABE1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxU1NTMVNTUzFQc1MxURNTMVAzUzFWRkZGRkZGRk"
+              "ZGRkZGRkZGRkZGRkAlhkZGRkZGRkZGRkZGRkZGRkZGRkZMhkZGRkZMhkZAEsZGT+cGRkAAAKAAAAAAEsArwAAwAHAAsADwATABcAGwAfACMAJwAAETUzFQM1"
+              "MxURNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVMTUzFWRkZGRkZGRkZGRkZGRkZGRkAlhkZP2oZGQCWGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQAAA0AAAAA"
+              "AfQB9AADAAcACwAPABMAFwAbAB8AIwAnACsALwAzAAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUVNTMVBzUzFTU1MxUVNTMVBzUzFQc1MxUHNTMVZGRkZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkAZBkZGRkZGRkZGRkZGRkZAGQZGRkZGRkZGTIZGRkZGRkZGRkZGRkZGQADAAAAAAB9AH0AAMABwALAA8AEwAXABsAHwAjACcAKwAv"
+              "AAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxU1NTMVMTUzFRU1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkZGRkZGRkAZBkZGRkZGRkZGRkZGRkZAEsZGRk"
+              "ZGRkZGRkZGRkZGRkZGRkZAAMAAAAAAH0AfQAAwAHAAsADwATABcAGwAfACMAJwArAC8AABE1MxUHNTMVBzUzFRE1MxUDNTMVETUzFQM1MxURNTMVAzUzFRE1"
+              "MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGQBLGRkZGRkZGRkASxkZP5wZGQBkGRk/nBkZAGQZGT+cGRkASxkZGRkZGRkZAAADAAAAAAB9AH0AAMABwAL"
+              "AA8AEwAXABsAHwAjACcAKwAvAAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUHNTMVNTUzFQc1MxU1NTMVBzUzFTU1MxVkZGRkZGRkZGRkZGRkZGRkZGRkAZBk"
+              "ZGRkZGRkZGRkZGRkZAGQZGTIZGTIZGTIZGTIZGTIZGRkZGQAAAwAAAAAAfQB9AADAAcACwAPABMAFwAbAB8AIwAnACsALwAAETUzFTU1MxUHNTMVNTUzFQc1"
+              "MxU1NTMVBzUzFTU1MxUHNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZAEsZGRkZGTIZGTIZGTIZGRkZGRkZGTIZGRkZGRkZGRkZGRkZGQACQAA"
+              "AAAB9AH0AAMABwALAA8AEwAXABsAHwAjAAARNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxU1NTMVMTUzFRU1MxVkZGRkZGRkZGRkZGRkAZBkZGRkZGRkZGRkZGRk"
+              "ZAEsZGRkZGRkZGRkZAAADAAAAAAB9AH0AAMABwALAA8AEwAXABsAHwAjACcAKwAvAAARNTMVAzUzFRE1MxUHNTMVBzUzFRE1MxUHNTMVBzUzFRE1MxUHNTMV"
+              "BzUzFTU1MxVkZGRkZGRkZGRkZGRkZGRkZGRkASxkZP7UZGQBkGRkyGRkyGRkAZBkZMhkZMhkZAGQZGTIZGTIZGRkZGQACwAAAAAB9AK8AAMABwALAA8AEwAX"
+              "ABsAHwAjACcAKwAAETUzFTU1MxUHNTMVBzUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVMTUzFTU1MxVkZGRkZGRkZGRkZGRkZGRkZAGQZGTIZGRkZGRkZGRkZGRk"
+              "ZGRkZGQBLGRk/nBkZGRkZGRkAAwAAAAAAfQB9AADAAcACwAPABMAFwAbAB8AIwAnACsALwAAETUzFQc1MxUHNTMVBzUzFRU1MxUxNTMVNTUzFRE1MxUHNTMV"
+              "BzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZGRkZGRkZAGQZGRkZGRkZGRkZGRkZGRkZGRkZAEsZGRkZGRkZGRkZGRkZGQACQAAAAAB9AH0AAMABwALAA8AEwAX"
+              "ABsAHwAjAAARNTMVBzUzFQc1MxUVNTMVFTUzFTU1MxURNTMVBzUzFQc1MxVkZGRkZGRkZGRkZGRkAZBkZGRkZGRkZGRkZGRkZGRkZAEsZGRkZGRkZGQADAAA"
+              "AAAB9AH0AAMABwALAA8AEwAXABsAHwAjACcAKwAvAAARNTMVBzUzFQc1MxUHNTMVFTUzFTU1MxUHNTMVFTUzFRE1MxUHNTMVBzUzFQc1MxVkZGRkZGRkZGRk"
+              "ZGRkZGRkZGRkAZBkZGRkZGRkZGRkZGRkZMhkZGRkZGRkZAGQZGRkZGRkZGRkZGQAAAkAAAAAAfQB9AADAAcACwAPABMAFwAbAB8AIwAAETUzFQM1MxURNTMV"
+              "BzUzFTU1MxU1NTMVBzUzFRE1MxUDNTMVZGRkZGRkZGRkZGRkZAGQZGT+cGRkASxkZMhkZGRkZGRkZMhkZAEsZGT+cGRkAAAMAAAAAAH0AfQAAwAHAAsADwAT"
+              "ABcAGwAfACMAJwArAC8AABE1MxUHNTMVFTUzFQc1MxU1NTMVBzUzFTU1MxUHNTMVETUzFQc1MxUHNTMVBzUzFWRkZGRkZGRkZGRkZGRkZGRkZGQBkGRkZGRk"
+              "ZGRkyGRkyGRkyGRkyGRkyGRkAZBkZGRkZGRkZGRkZAAADQAAAAAB9AH0AAMABwALAA8AEwAXABsAHwAjACcAKwAvADMAABE1MxUDNTMVETUzFQM1MxUHNTMV"
+              "ETUzFQc1MxUHNTMVETUzFQc1MxUDNTMVETUzFQM1MxVkZGRkZGRkZGRkZGRkZGRkZGRkZGQBkGRk/nBkZAGQZGT+1GRkZGRkAZBkZMhkZMhkZAGQZGRkZGT+"
+              "1GRkAZBkZP5wZGQAAAcAAAAAASwCvAADAAcACwAPABMAFwAbAAARNTMVNTUzFQc1MxUHNTMVBzUzFRE1MxUDNTMVZGRkZGRkZGRkZGQBLGRkyGRkZGRkyGRk"
+              "ZGRkAfRkZP2oZGQAAAcAAAAAAGQCvAADAAcACwAPABMAFwAbAAARNTMVBzUzFQc1MxUHNTMVBzUzFQc1MxUHNTMVZGRkZGRkZGRkZGRkZAJYZGRkZGRkZGRk"
+              "ZGRkZGRkZGRkZGQAAAcAAAAAASwCvAADAAcACwAPABMAFwAbAAARNTMVAzUzFRE1MxUHNTMVBzUzFQc1MxU1NTMVZGRkZGRkZGRkZGQCWGRk/ahkZAH0ZGRk"
+              "ZGTIZGRkZGTIZGQAAAUAAABkAfQBkAADAAcACwAPABMAABE1MxUxNTMVFTUzFRU1MxU1NTMVZGRkZGQBLGRkZGRkZGRkZGTIZGQAAAAEADYAAQAAAAAAAQAL"
+              "AAAAAQAAAAAAAgAHAAsAAwABBAkAAQAWABIAAwABBAkAAgAOAChQdW5jaHlQaXhlbFJlZ3VsYXIAUAB1AG4AYwBoAHkAUABpAHgAZQBsAFIAZQBnAHUAbABh"
+              "AHIAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+
+          void loadFont() {
+              std::vector<unsigned char> data;
+              int acc = 0, bits = 0;
+              for (const char *p = kFont; *p && *p != '='; ++p) {
+                  int c = *p;
+                  int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26
+                        : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : 63;
+                  acc = ((acc << 6) | v) & 0xFFFFFF; bits += 6;
+                  if (bits >= 8) { bits -= 8; data.push_back((acc >> bits) & 0xFF); }
+              }
+              registerFont("punchy.pixel", data);
+          }
+
           const char *glyph(char ch) {
               switch (ch) {
                   case 'A': return "01110100011000111111100011000110001";
@@ -236,8 +534,7 @@ jobs:
               box(cx, viewTop - u, cw, u, 0xFF2A2A2A);
               int changed = 0;
               for (auto &t : gTabs) for (auto &r : t.rows) if (r.def >= 0 && r.value != r.def) ++changed;
-              box(cx + cw - 144 * u, top + 8 * u, 78 * u, 15 * u, 0xFF222222);
-              text(cx + cw - 138 * u, top + 19 * u, "Search", 8 * u, 0xFF9A9A9A);
+              text(cx + cw - 190 * u, top + 19 * u, gStatus, 7.5f * u, gFiles.empty() ? 0xFFFF8866 : 0xFF88FF88);
               button(u, cx + cw - 62 * u, top + 8 * u, 56 * u, 15 * u, "Changed (" + std::to_string(changed) + ")", false);
               if (gMaxScroll > 0) {
                   float view = viewBottom - viewTop, th = view * view / total;
@@ -267,8 +564,7 @@ jobs:
               block(wx + (side - blockWidth("DONE", 1.3f * u)) / 2, dy + 3 * u, "DONE", 1.3f * u, 0xFF221600);
               gHits.push_back({wx, dy, side, 15 * u, Close, 0, 0});
               text(wx + 8 * u, top + 101 * u, "Enable Punchy", 8 * u, 0xFFFFFFFF);
-              toggle(u, wx + side - 36 * u, top + 91 * u, gEnabled != 0);
-              gHits.push_back({wx, top + 89 * u, side, 19 * u, Master, 0, 0});
+              toggle(u, wx + side - 36 * u, top + 91 * u, gEnabled != 0, true);
 
               float ty = top + 110 * u;
               float th = std::fmin(18 * u, (wy + wh - ty - 22 * u) / gTabs.size());
@@ -298,10 +594,10 @@ jobs:
               for (auto it = gHits.rbegin(); it != gHits.rend(); ++it) {
                   const Hit h = *it;
                   if (x < h.x || x > h.x + h.w || y < h.y || y > h.y + h.h) continue;
-                  if (h.action == Close) gOpen = false;
+                  if (h.action == Close) { gOpen = false; applyToPack(); }
                   if (h.action == PickTab) { gTab = h.a; gScroll = 0; }
-                  if (h.action == Flip) gTabs[gTab].rows[h.a].value ^= 1;
-                  if (h.action == Pick) gTabs[gTab].rows[h.a].value = h.b;
+                  if (h.action == Flip) { gTabs[gTab].rows[h.a].value ^= 1; gDirty = true; }
+                  if (h.action == Pick) { gTabs[gTab].rows[h.a].value = h.b; gDirty = true; }
                   if (h.action == Master) gEnabled ^= 1;
                   return;
               }
@@ -349,7 +645,7 @@ jobs:
 
               bool enable() {
                   bool ok = ModuleBuilder(kModule, "Punchy")
-                                .description("Menu Punchy (tes tahap 4)")
+                                .description("Menu Punchy (tes tahap 5)")
                                 .modId("Punchy")
                                 .defaultEnabled(true)
                                 .hideInHudEditor()
@@ -365,13 +661,16 @@ jobs:
                                std::lock_guard<std::mutex> lock(gMutex);
                                if (!gAlive) return;
                                gOpen = !gOpen;
+                               if (!gOpen) applyToPack();
+                               else if (gFiles.empty()) startScan();
                                gPointer = -1;
                                render();
                            })
                            .registerButton() && ok;
                   std::lock_guard<std::mutex> lock(gMutex);
                   gAlive = true;
-                  for (auto &t : gTabs) for (auto &r : t.rows) if (r.def < 0) r.def = r.value;
+                  if (!mHooked) loadFont();
+                  startScan();
                   if (!mHooked) { pl::input::registerTouchCallback(onTouch); mHooked = true; }
                   return ok;
               }
@@ -409,7 +708,7 @@ jobs:
             "type": "preload-native",
             "name": "Punchy",
             "author": "pribadi",
-            "version": "0.4.0",
+            "version": "0.5.0",
             "entry": "libpunchy.so",
             "minecraft_versions": []
           }
